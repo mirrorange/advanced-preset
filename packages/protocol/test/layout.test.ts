@@ -110,6 +110,44 @@ describe('ordering prefix (I-135)', () => {
     expect((loose.structures.synopsis as any).event).toBe('e');
   });
 
+  it('matches stage fields named apart from the stage id when the prefix is dropped or renumbered (#6)', () => {
+    const named: Stage[] = [
+      { id: 'planning', actor: 'narrator', kind: 'text', label: 'Planning', field: { name: 'creative_input' } },
+      { id: 'final', actor: 'narrator', kind: 'content', label: 'Writing', field: { name: 'story' } },
+    ];
+    const a = turnArtifacts(prefixed, wf({ stages: named }), named, [status, synopsis]);
+    expect(Object.keys(a.turnSchema().properties as object)).toEqual(['1_creative_input', '2_status', '3_story', '4_synopsis']);
+    expect(a.stageBaseOf(named[1]!)).toBe('story');
+    const opts = { stages: named, structures: [status, synopsis], final: true, fieldOf: a.fieldOf, stageBaseOf: a.stageBaseOf, structureFieldOf: a.structureFieldOf };
+    // prefix dropped everywhere
+    const bare = parseTurnObject({ creative_input: 'Plan', status: { date: 'D' }, story: 'Text', synopsis: { event: 'e' } }, opts);
+    expect(bare.stages.planning!.text).toBe('Plan');
+    expect(bare.content).toBe('Text');
+    expect((bare.structures.status as any).date).toBe('D');
+    expect((bare.structures.synopsis as any).event).toBe('e');
+    // renumbered (`2_story` for `3_story`) next to an exact `2_status`
+    const shifted = parseTurnObject({ '1_creative_input': 'Plan', '2_status': { date: 'D' }, '2_story': 'Text', '3_synopsis': { event: 'e' } }, opts);
+    expect(shifted.content).toBe('Text');
+    expect((shifted.structures.status as any).date).toBe('D');
+    expect((shifted.structures.synopsis as any).event).toBe('e');
+    // another prefix style, and the default base name (the filled `field.name`)
+    expect(parseTurnObject({ step3_story: 'Text' }, opts).content).toBe('Text');
+    expect(parseTurnObject({ story: 'Text' }, { ...opts, stageBaseOf: undefined }).content).toBe('Text');
+    // the stage id still works
+    expect(parseTurnObject({ final: 'Text' }, opts).content).toBe('Text');
+    // an exact name of another field is never taken by a loose match
+    const exact = parseTurnObject({ '3_story': 'Text', '1_creative_input': 'Plan' }, opts);
+    expect(exact.stages.planning!.text).toBe('Plan');
+    expect(exact.content).toBe('Text');
+    // streaming: the open bare key is the stage being written
+    const live = parseTurnObject({ creative_input: 'Plan', story: 'Te' }, { ...opts, final: false, openKey: 'story' });
+    expect(live.current).toBe('final');
+    expect(live.content).toBe('Te');
+    const liveStructure = parseTurnObject({ creative_input: 'Plan', status: { date: 'D' } }, { ...opts, final: false, openKey: 'status' });
+    expect(liveStructure.openStructures).toEqual(['status']);
+    expect(liveStructure.current).toBeNull();
+  });
+
   it('reports the open structure while streaming', () => {
     const a = turnArtifacts(prefixed, wf(), stages, [status]);
     const r = parseTurnObject({ '1_think': 'x', '2_status': { date: 'D' } }, { stages, structures: [status], final: false, openKey: '2_status', fieldOf: a.fieldOf, structureFieldOf: a.structureFieldOf });

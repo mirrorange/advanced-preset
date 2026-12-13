@@ -126,10 +126,14 @@ export interface TurnArtifacts {
   /** Stages and structures of this turn in order, with their field names (I-134). */
   layout: TurnLayout;
   fieldOf(stage: Stage): string;
+  /** Field name of a stage before the ordering prefix (what models write when they drop the prefix). */
+  stageBaseOf(stage: Stage): string;
   /** Field (structured / single tool) or stage-tool parameter (multi-step) of a structure. */
   structureFieldOf(decl: StructureDecl): string;
   toolOf(stage: Stage): string;
   paramOf(stage: Stage): string;
+  /** Multi-step: the stage tool's own parameter name before the ordering prefix. */
+  paramBaseOf(stage: Stage): string;
   stageOfTool(name: string): Stage | undefined;
   /** Structured output: `json_schema` name / description / value. */
   schema(): { name: string; description?: string; value: JsonSchema };
@@ -171,7 +175,8 @@ export function turnArtifacts(tools: ToolsDecl, workflow: Workflow, stages: Stag
   const fieldOf = (s: Stage) => layout.stageField(s);
   const structureFieldOf = (d: StructureDecl) => layout.structureField(d);
   const toolOf = (s: Stage) => stageToolName(stages, s, tools);
-  const paramOf = (s: Stage) => layout.stageParam(s, stageParam(s, tools).name);
+  const paramBaseOf = (s: Stage) => stageParam(s, tools).name;
+  const paramOf = (s: Stage) => layout.stageParam(s, paramBaseOf(s));
   const addStructure = (properties: Record<string, JsonSchema>, required: string[], d: StructureDecl) => {
     const name = structureFieldOf(d);
     properties[name] = structureFieldSchema(withFieldName(d, name), expand);
@@ -214,9 +219,11 @@ export function turnArtifacts(tools: ToolsDecl, workflow: Workflow, stages: Stag
   return {
     layout,
     fieldOf,
+    stageBaseOf: (s) => layout.stageBase(s),
     structureFieldOf,
     toolOf,
     paramOf,
+    paramBaseOf,
     stageOfTool: (name) => stages.find((s) => toolOf(s) === name),
     schema: () => {
       const description = desc(tools.turn.description);

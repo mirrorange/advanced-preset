@@ -226,8 +226,45 @@ export interface ObjectOptions {
   openKey?: string;
   /** Field name of a stage (defaults to the default template). */
   fieldOf?: (stage: Stage) => string;
+  /**
+   * Field name of a stage before the ordering prefix, accepted when the model drops or renumbers the
+   * prefix (defaults to the filled `stage.field.name`; the stage id is always accepted).
+   */
+  stageBaseOf?: (stage: Stage) => string;
   /** Field name of a structure this turn (defaults to `StructureDecl.field`; ordering-prefixed presets differ per turn). */
   structureFieldOf?: (decl: StructureDecl) => string;
+}
+
+/** Digit runs collapsed, so names that only differ in their ordering number (`3_story` / `4_story`) compare equal. */
+const digitless = (k: string) => k.replace(/\d+/g, '#');
+
+/**
+ * How well `key` names the field `name` whose unprefixed names are `bares`: 4 exact, 3 a bare name
+ * (prefix dropped), 2 the same name with another ordering number, 1 a bare name behind another prefix
+ * (`step4_story`), 0 no match.
+ */
+export function looseKeyRank(key: string, name: string, bares: readonly string[]): number {
+  if (key === name) return 4;
+  if (bares.includes(key)) return 3;
+  if (/\d/.test(name) && digitless(key) === digitless(name)) return 2;
+  if (bares.some((b) => b && key.endsWith(`_${b}`))) return 1;
+  return 0;
+}
+
+/**
+ * Key of `src` holding the field `name`: the exact name, else the best loose match (see
+ * {@link looseKeyRank}) among keys that are not `taken` (exact names of other fields, keys already matched).
+ */
+export function findLooseKey(src: Record<string, unknown>, name: string, bares: readonly string[], taken: ReadonlySet<string> = new Set()): string | undefined {
+  if (name in src) return name;
+  let best: string | undefined;
+  let rank = 0;
+  for (const k of Object.keys(src)) {
+    if (taken.has(k)) continue;
+    const r = looseKeyRank(k, name, bares);
+    if (r > rank) { best = k; rank = r; }
+  }
+  return best;
 }
 
 /** Parse a turn object (structured output / single tool arguments). */
@@ -235,43 +272,51 @@ export function parseTurnObject(obj: Record<string, unknown> | null | undefined,
   const r = emptyTurn(o.stages);
   const src = obj ?? {};
   const fieldOf = o.fieldOf ?? ((s: Stage) => stageFieldName(o.stages, s));
-  const findKey = (name: string, stage?: Stage) => {
-    if (name in src) return src[name];
-    if (stage) {
-      // tolerate models that drop the numeric prefix or reorder actor names
-      const k = Object.keys(src).find((x) => x === stage.id || x.endsWith(`_${stage.id}`));
-      return k ? src[k] : undefined;
-    }
-    return undefined;
-  };
+  const stageBaseOf = o.stageBaseOf ?? ((s: Stage) => (s.field?.name ? stageFieldName(o.stages, s) : s.id));
   const structureFieldOf = o.structureFieldOf ?? ((d: StructureDecl) => d.field);
-  const stageKeys = new Set(o.stages.map(fieldOf));
-  /** Exact name, the bare field, or a key that only differs in its prefix (`2_status` for `3_status`). */
-  const findStructureKey = (d: StructureDecl): unknown => {
-    const name = structureFieldOf(d);
-    if (name in src) return src[name];
-    if (d.field in src) return src[d.field];
-    const k = Object.keys(src).find((x) => !stageKeys.has(x) && x.endsWith(`_${d.field}`));
-    return k ? src[k] : undefined;
-  };
+  const objectStructures = o.structures.filter((d) => !isInlineStructure(d));
+
+  // Every field of the turn with the names a model may use for it. Exact names win; a loose match
+  // (prefix dropped or renumbered, I-135) never takes a key that is another field's exact name, and
+  // each key goes to one field at most (stages first, in turn order, then structures).
+  type Field = { name: string; bares: string[] };
+  const uniq = (xs: string[]) => [...new Set(xs.filter(Boolean))];
+  const stageFields = new Map<Stage, Field>(o.stages.map((s) => [s, { name: fieldOf(s), bares: uniq([stageBaseOf(s), s.id]) }]));
+  const structureFields = new Map<StructureDecl, Field>(objectStructures.map((d) => [d, { name: structureFieldOf(d), bares: uniq([d.field]) }]));
+  const taken = new Set<string>([...stageFields.values(), ...structureFields.values()].map((f) => f.name));
+  const keyOf = new Map<Field, string>();
+  for (const f of [...stageFields.values(), ...structureFields.values()]) {
+    if (f.name in src) { keyOf.set(f, f.name); continue; }
+    const k = findLooseKey(src, f.name, f.bares, taken);
+    if (k !== undefined) { keyOf.set(f, k); taken.add(k); }
+  }
+  const valueOf = (f: Field) => { const k = keyOf.get(f); return k === undefined ? undefined : src[k]; };
+
   let lastPresent: string | null = null;
   for (const s of o.stages) {
-    const v = findKey(fieldOf(s), s);
+    const v = valueOf(stageFields.get(s)!);
     if (v === undefined) continue;
     lastPresent = s.id;
     if (s.kind === 'patch') r.stages[s.id]!.patches = normalizePatches(v);
     else r.stages[s.id]!.text = typeof v === 'string' ? v : JSON.stringify(v);
   }
-  for (const d of o.structures) {
-    if (isInlineStructure(d)) continue;
-    const v = findStructureKey(d);
-    const n = normalizeStructure(d.kind, v, d);
+  // Which field the streamed key belongs to: the field it was matched to, else its best loose match.
+  const isOpen = (f: Field) => {
+    if (o.final || o.openKey === undefined) return false;
+    if (o.openKey === f.name) return true;
+    const k = keyOf.get(f);
+    if (k !== undefined) return k === o.openKey;
+    return !taken.has(o.openKey) && looseKeyRank(o.openKey, f.name, f.bares) > 0;
+  };
+  for (const d of objectStructures) {
+    const f = structureFields.get(d)!;
+    const n = normalizeStructure(d.kind, valueOf(f), d);
     if (n !== undefined) r.structures[d.id] = n;
-    if (!o.final && o.openKey !== undefined && (o.openKey === structureFieldOf(d) || o.openKey === d.field)) r.openStructures.push(d.id);
+    if (isOpen(f)) r.openStructures.push(d.id);
   }
   const terminal = terminalContentIndex(o.stages);
   if (!o.final) {
-    const openStage = o.stages.find((s) => fieldOf(s) === o.openKey || s.id === o.openKey);
+    const openStage = o.stages.find((s) => isOpen(stageFields.get(s)!));
     r.current = openStage?.id ?? (o.openKey ? null : lastPresent);
   }
   if (terminal >= 0 && r.stages[o.stages[terminal]!.id]!.text !== undefined) r.contentStarted = true;

@@ -28,6 +28,8 @@ export interface TurnLayout {
   /** The ordering prefix template (`''` when names are not prefixed). */
   prefix: string;
   stageField(stage: Stage): string;
+  /** A stage's field name before the ordering prefix (`story` for `4_story`). */
+  stageBase(stage: Stage): string;
   structureField(decl: StructureDecl): string;
   /** Multi-step: the stage whose tool carries the structure (the preceding stage, else the following one). */
   hostOf(decl: StructureDecl): Stage | undefined;
@@ -141,6 +143,7 @@ export function turnLayout(
     prefixed: Boolean(prefix),
     prefix,
     stageField: (stage) => stageItem.get(stage)?.name ?? stageBase(stage),
+    stageBase,
     structureField: (decl) => structureItem.get(decl.id)?.name ?? decl.field,
     hostOf: (decl) => hosts.get(decl.id),
     carriedBy,

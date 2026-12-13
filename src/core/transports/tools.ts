@@ -3,7 +3,7 @@
  * Tool names, parameters and descriptions all come from the preset (`turnArtifacts`).
  * Multi step: one tool per stage, looped inside the Orchestrator (never written to chat).
  */
-import { parseTurnObject, type TurnResult } from '@advanced-preset/protocol';
+import { findLooseKey, parseTurnObject, type TurnResult } from '@advanced-preset/protocol';
 import type { ChatMessage } from '@/st/host';
 import type { ReadState, ToolCallAcc } from '../reader';
 import { parsePartialObject } from '../partial-json';
@@ -41,7 +41,7 @@ export function toolSingleDriver(input: DriverInput): Driver {
     const po = parsePartialObject(call?.arguments ?? '', final);
     value = po.value;
     if (caller.schema) return envelopeTurn(ctx, art, po.value, final, enveloped);
-    return parseTurnObject(po.value, { stages: ctx.stages, structures: ctx.structures, final, openKey: po.openKey, fieldOf: art.fieldOf, structureFieldOf: art.structureFieldOf });
+    return parseTurnObject(po.value, { stages: ctx.stages, structures: ctx.structures, final, openKey: po.openKey, fieldOf: art.fieldOf, stageBaseOf: art.stageBaseOf, structureFieldOf: art.structureFieldOf });
   };
   return {
     body: () => baseBody(input, { messages, tools, tool_choice: force ? { type: 'function', function: { name: submitName } } : 'auto' }),
@@ -81,18 +81,25 @@ export function toolMultiDriver(input: DriverInput): Driver {
     if (!stage) return undefined;
     const args = parsePartialObject(call.arguments, final).value ?? {};
     const field = art.fieldOf(stage);
-    const v = args[art.paramOf(stage)];
-    if (v !== undefined) target[field] = v;
+    // Parameters are prefixed when the tool carries structures; models may drop or renumber the prefix.
+    const carried = art.layout.carriedBy(stage);
+    const param = art.paramOf(stage);
+    const taken = new Set([param, ...carried.map((d) => art.structureFieldOf(d))]);
+    const own = findLooseKey(args, param, [art.paramBaseOf(stage)], taken);
+    if (own !== undefined) { taken.add(own); if (args[own] !== undefined) target[field] = args[own]; }
     // Structures ride on the stage tool the turn layout assigns them to (I-134), under their turn field name.
-    for (const d of art.layout.carriedBy(stage)) {
+    for (const d of carried) {
       const name = art.structureFieldOf(d);
-      if (args[name] !== undefined) target[name] = args[name];
+      const k = findLooseKey(args, name, [d.field], taken);
+      if (k === undefined) continue;
+      taken.add(k);
+      if (args[k] !== undefined) target[name] = args[k];
     }
     return field;
   };
 
   const turnOf = (obj: Record<string, unknown>, final: boolean, openKey?: string) =>
-    caller.schema ? envelopeTurn(ctx, art, obj, final) : parseTurnObject(obj, { stages, structures, final, openKey, fieldOf: art.fieldOf, structureFieldOf: art.structureFieldOf });
+    caller.schema ? envelopeTurn(ctx, art, obj, final) : parseTurnObject(obj, { stages, structures, final, openKey, fieldOf: art.fieldOf, stageBaseOf: art.stageBaseOf, structureFieldOf: art.structureFieldOf });
 
   return {
     body: () => {

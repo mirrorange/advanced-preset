@@ -97,6 +97,50 @@ describe('transport drivers', () => {
     expect(driver.result().content).toBe('The rain fell.');
   });
 
+  /** The turn object a model writes when it drops the ordering prefix (#6). */
+  function bareTurnObject(ctx: ReturnType<typeof ctxFor>) {
+    const art = artifactsOf(ctx);
+    const obj: Record<string, unknown> = {};
+    for (const s of ctx.stages) obj[art.stageBaseOf(s)] = s.kind === 'content' ? 'The rain fell.' : s.kind === 'patch' ? [] : `${s.id} notes`;
+    return obj;
+  }
+
+  it('structured / tool-single: fields without their ordering prefix are still understood (#6)', () => {
+    for (const t of ['structured', 'tool-single'] as Transport[]) {
+      const { ctx, driver } = driverFor(t);
+      const art = artifactsOf(ctx);
+      const content = ctx.stages.find((s) => s.kind === 'content')!;
+      expect(art.fieldOf(content)).not.toBe(art.stageBaseOf(content));
+      expect(art.stageBaseOf(content)).not.toBe(content.id);
+      const args = JSON.stringify(bareTurnObject(ctx));
+      const r = t === 'structured' ? read({ text: args }) : read({ toolCalls: [{ id: 'c1', name: ctx.preset.tools.submit.name, arguments: args }] });
+      driver.progress(r, true);
+      driver.complete(r, 0);
+      const turn = driver.result();
+      expect(turn.content).toBe('The rain fell.');
+      for (const s of ctx.stages) if (s.kind === 'text') expect(turn.stages[s.id]?.text).toBe(`${s.id} notes`);
+    }
+  });
+
+  it('tool-multi: stage tool parameters without their ordering prefix are still understood (#6)', () => {
+    const { ctx, driver } = driverFor('tool-multi');
+    const art = artifactsOf(ctx);
+    const prefixedStage = ctx.stages.find((s) => art.paramOf(s) !== art.paramBaseOf(s));
+    expect(prefixedStage).toBeDefined();
+    const calls = ctx.stages.map((s, i) => {
+      const args: Record<string, unknown> = { [art.paramBaseOf(s)]: s.kind === 'patch' ? [] : s.kind === 'content' ? 'The rain fell.' : 'more' };
+      for (const d of art.layout.carriedBy(s)) if (d.kind === 'synopsis') args[d.field] = { time: 't', location: 'l', event: 'e', summary: 's' };
+      return { id: `c${i}`, name: art.toolOf(s), arguments: JSON.stringify(args) };
+    });
+    const r = read({ toolCalls: calls });
+    driver.progress(r, true);
+    expect(driver.complete(r, 0).done).toBe(true);
+    const turn = driver.result();
+    expect(turn.content).toBe('The rain fell.');
+    const syn = ctx.structures.find((d) => d.kind === 'synopsis');
+    if (syn) expect((turn.structures[syn.id] as any)?.event).toBe('e');
+  });
+
   it('prefill: stop strings and dialogue parsing', () => {
     const { ctx, driver } = driverFor('prefill');
     const body = driver.body(0) as { stop?: string[] };
