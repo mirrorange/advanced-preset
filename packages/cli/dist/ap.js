@@ -7843,6 +7843,7 @@ function turnLayout(workflow, stages, allStructures, tools, stageBase) {
     prefixed: Boolean(prefix),
     prefix,
     stageField: (stage) => stageItem.get(stage)?.name ?? stageBase(stage),
+    stageBase,
     structureField: (decl) => structureItem.get(decl.id)?.name ?? decl.field,
     hostOf: (decl) => hosts.get(decl.id),
     carriedBy,
@@ -7963,7 +7964,8 @@ function turnArtifacts(tools, workflow, stages, allStructures, expand = same, ph
   const fieldOf = (s) => layout.stageField(s);
   const structureFieldOf = (d) => layout.structureField(d);
   const toolOf = (s) => stageToolName(stages, s, tools);
-  const paramOf = (s) => layout.stageParam(s, stageParam(s, tools).name);
+  const paramBaseOf = (s) => stageParam(s, tools).name;
+  const paramOf = (s) => layout.stageParam(s, paramBaseOf(s));
   const addStructure = (properties, required, d) => {
     const name = structureFieldOf(d);
     properties[name] = structureFieldSchema(withFieldName(d, name), expand);
@@ -8011,9 +8013,11 @@ function turnArtifacts(tools, workflow, stages, allStructures, expand = same, ph
   return {
     layout,
     fieldOf,
+    stageBaseOf: (s) => layout.stageBase(s),
     structureFieldOf,
     toolOf,
     paramOf,
+    paramBaseOf,
     stageOfTool: (name) => stages.find((s) => toolOf(s) === name),
     schema: () => {
       const description = desc(tools.turn.description);
