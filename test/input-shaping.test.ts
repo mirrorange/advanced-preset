@@ -149,6 +149,15 @@ async function generate(preset: APreset, chat: STMessage[], type = 'normal', o: 
 }
 
 describe('input shaping in a generation', () => {
+  it('maps repeated timestamps to distinct source messages after system filtering', async () => {
+    state.preset = withShaping('wrap');
+    state.config = resolveConfiguration(state.preset, 'other', {});
+    realChat.push({ ...user(1), is_system: true }, user(1, 'first'), ai(1), user(1, 'second'));
+    const copy = realChat.slice(1).map(m => ({ ...m }));
+    await advancedPresetInterceptor(copy, 0, () => {}, 'normal');
+    expect(registry.peekPending()?.inputIndex).toBe(3);
+  });
+
   it('wrap: the last user message is wrapped in the history, input.shaped is set', async () => {
     const { prompt, snapshot, text } = await generate(withShaping('wrap'), [user(1), ai(1), user(2, 'go north')], 'normal', { depth0: true });
     expect(prompt.some((m) => m.content === '<input>\ngo north\n</input>')).toBe(true);
